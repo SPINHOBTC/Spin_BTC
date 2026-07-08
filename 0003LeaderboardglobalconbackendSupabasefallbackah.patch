@@ -1,0 +1,241 @@
+From 386d38d759072f745cdc0066992152d5506daad2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 8 Jul 2026 16:30:27 +0000
+Subject: [PATCH 3/3] Leaderboard global con backend Supabase (fallback a
+ historico local)
+
+- remoteLeaderboard.js: capa REST contra Supabase (fetch nativo, sin deps),
+  con timeout y tolerancia a fallos; clave publica anon (segura en cliente).
+- renderFinal envia la partida ganada al ranking global y pinta el top,
+  manteniendo el historico local de localStorage como respaldo instantaneo.
+- Tabla scores con RLS: lectura publica, insercion anonima acotada por CHECK.
+- UI: bloque de ranking global + estilos.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DgZGqnYyY2UR5fyNZx1Uoy
+---
+ css/style.css           | 18 +++++++++
+ index.html              |  8 +++-
+ js/main.js              | 53 +++++++++++++++++++++++++
+ js/remoteLeaderboard.js | 86 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 164 insertions(+), 1 deletion(-)
+ create mode 100644 js/remoteLeaderboard.js
+
+diff --git a/css/style.css b/css/style.css
+index 5e50b34..8705b9a 100644
+--- a/css/style.css
++++ b/css/style.css
+@@ -630,6 +630,24 @@ h2 {
+   color: #f4d976;
+ }
+ 
++.leaderboard-status {
++  color: #6f6878;
++  font-size: 0.7rem;
++  letter-spacing: 1px;
++  text-transform: none;
++}
++
++.leaderboard-list li.leaderboard-empty {
++  color: #8a8394;
++  justify-content: center;
++  font-style: italic;
++}
++
++.leaderboard-list li.leaderboard-empty::before {
++  content: '';
++  min-width: 0;
++}
++
+ /* --- Botón de silencio --- */
+ 
+ .mute-button {
+diff --git a/index.html b/index.html
+index d01a826..8cbf2b0 100644
+--- a/index.html
++++ b/index.html
+@@ -156,7 +156,12 @@
+     <p id="final-new-record" class="new-record-banner hidden">¡Nuevo récord personal!</p>
+ 
+     <div class="leaderboard">
+-      <p class="zone-label">Tus mejores premios</p>
++      <p class="zone-label">Ranking global de Espinho <span id="leaderboard-status" class="leaderboard-status"></span></p>
++      <ol id="global-leaderboard-list" class="leaderboard-list"></ol>
++    </div>
++
++    <div class="leaderboard">
++      <p class="zone-label">Tus mejores premios (este dispositivo)</p>
+       <ol id="leaderboard-list" class="leaderboard-list"></ol>
+     </div>
+   </div>
+@@ -167,6 +172,7 @@
+ <script src="js/odds.js"></script>
+ <script src="js/rewards.js"></script>
+ <script src="js/leaderboard.js"></script>
++<script src="js/remoteLeaderboard.js"></script>
+ <script src="js/sound.js"></script>
+ <script src="js/state.js"></script>
+ <script src="js/main.js"></script>
+diff --git a/js/main.js b/js/main.js
+index 0bbfc0d..0721687 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -612,10 +612,63 @@ function renderFinal() {
+     name: gameState.player.name,
+     alias: gameState.player.alias,
+     totalPrize: gameState.totalPrize,
++    mode: gameState.mode,
++    rivalReached: 'Torneo completado',
+     date: new Date().toISOString()
+   };
++
++  // 1) Histórico local (localStorage): instantáneo y siempre disponible.
+   const leaderboard = saveRunToLeaderboard(runEntry);
+   renderLeaderboardList(leaderboard, runEntry);
++
++  // 2) Ranking global (Supabase): envía la partida y refresca el top. Es
++  //    asíncrono y tolerante a fallos: si el backend no responde, la pantalla
++  //    final funciona igual mostrando solo el histórico local.
++  syncGlobalLeaderboard(runEntry);
++}
++
++// Envía la partida al backend y pinta el top global. Nunca rompe la pantalla
++// final: ante cualquier error muestra un aviso discreto y se queda con el local.
++async function syncGlobalLeaderboard(runEntry) {
++  const statusEl = document.getElementById('leaderboard-status');
++  const listEl = document.getElementById('global-leaderboard-list');
++  if (statusEl) statusEl.textContent = '(sincronizando…)';
++
++  await submitRunToGlobal(runEntry);
++  const top = await fetchGlobalTop();
++
++  if (!top) {
++    if (statusEl) statusEl.textContent = '(sin conexión)';
++    if (listEl) listEl.innerHTML = '<li class="leaderboard-empty">Ranking global no disponible ahora mismo.</li>';
++    return;
++  }
++
++  if (statusEl) statusEl.textContent = '';
++  renderGlobalLeaderboardList(top, runEntry);
++}
++
++// Pinta el top global. Marca la fila de la partida recién jugada (mismo nombre,
++// apodo y premio) para que el jugador se localice en el ranking.
++function renderGlobalLeaderboardList(top, currentRunEntry) {
++  const listEl = document.getElementById('global-leaderboard-list');
++  if (!listEl) return;
++  listEl.innerHTML = '';
++
++  if (!top.length) {
++    listEl.innerHTML = '<li class="leaderboard-empty">Aún no hay récords. ¡Sé el primero!</li>';
++    return;
++  }
++
++  top.forEach((entry) => {
++    const li = document.createElement('li');
++    const isCurrentRun = currentRunEntry &&
++      entry.name === currentRunEntry.name &&
++      entry.alias === currentRunEntry.alias &&
++      entry.totalPrize === Math.round(currentRunEntry.totalPrize);
++    if (isCurrentRun) li.classList.add('current-run');
++    li.innerHTML = `<span class="leaderboard-name">${entry.name} "${entry.alias}"</span><span class="leaderboard-amount">${formatEuros(entry.totalPrize)}</span>`;
++    listEl.appendChild(li);
++  });
+ }
+ 
+ // Pinta el histórico de mejores premios (guardado en este mismo navegador)
+diff --git a/js/remoteLeaderboard.js b/js/remoteLeaderboard.js
+new file mode 100644
+index 0000000..7ce30bc
+--- /dev/null
++++ b/js/remoteLeaderboard.js
+@@ -0,0 +1,86 @@
++// Leaderboard global (backend Supabase).
++//
++// A diferencia de leaderboard.js (que guarda en localStorage, por dispositivo),
++// esta capa envía y lee los mejores récords de TODOS los jugadores contra una
++// base de datos Postgres alojada en Supabase, vía su API REST (PostgREST).
++//
++// No usa ninguna librería externa: solo fetch nativo, para que el sitio siga
++// siendo estático y autocontenido en GitHub Pages.
++//
++// SEGURIDAD: la clave de abajo es la clave PÚBLICA (publishable/anon) de
++// Supabase. Está pensada para exponerse en el navegador y es seguro subirla al
++// repo. El control de acceso real lo imponen las políticas RLS de la tabla
++// `scores` (lectura pública; inserción anónima acotada por CHECK). La clave
++// secreta (service_role) NUNCA debe aparecer en el frontend.
++const SUPABASE = {
++  url: 'https://gtnkwiufoutimkakcuvw.supabase.co',
++  anonKey: 'sb_publishable__3esNRjWkxZBdDdyN8mn3w_3IpZMLzu',
++  table: 'scores',
++  topLimit: 10,
++  timeoutMs: 6000
++};
++
++function supabaseHeaders(extra) {
++  return Object.assign({
++    'apikey': SUPABASE.anonKey,
++    'Authorization': 'Bearer ' + SUPABASE.anonKey,
++    'Content-Type': 'application/json'
++  }, extra || {});
++}
++
++// fetch con timeout: si el backend está dormido o sin red, no bloqueamos el
++// juego; se resuelve con error y la UI cae al histórico local.
++function fetchWithTimeout(url, options) {
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), SUPABASE.timeoutMs);
++  return fetch(url, Object.assign({}, options, { signal: controller.signal }))
++    .finally(() => clearTimeout(timer));
++}
++
++// Envía la partida ganada al ranking global. Devuelve true si se guardó.
++// Nunca lanza: cualquier fallo (offline, RLS, backend pausado) se traga y
++// devuelve false para que la partida no se rompa.
++async function submitRunToGlobal(entry) {
++  try {
++    const res = await fetchWithTimeout(SUPABASE.url + '/rest/v1/' + SUPABASE.table, {
++      method: 'POST',
++      headers: supabaseHeaders({ 'Prefer': 'return=minimal' }),
++      body: JSON.stringify({
++        player_name: entry.name,
++        alias: entry.alias || null,
++        total_prize: Math.round(entry.totalPrize),
++        mode: entry.mode || 'ARCADE',
++        rival_reached: entry.rivalReached || null
++      })
++    });
++    return res.ok;
++  } catch (e) {
++    return false;
++  }
++}
++
++// Lee el top global (mayor premio primero). Devuelve un array de entradas
++// normalizadas al mismo formato que usa la UI, o null si no se pudo consultar.
++async function fetchGlobalTop(limit) {
++  const n = limit || SUPABASE.topLimit;
++  const query = '?select=player_name,alias,total_prize,mode,created_at' +
++    '&order=total_prize.desc,created_at.asc&limit=' + n;
++  try {
++    const res = await fetchWithTimeout(SUPABASE.url + '/rest/v1/' + SUPABASE.table + query, {
++      method: 'GET',
++      headers: supabaseHeaders()
++    });
++    if (!res.ok) return null;
++    const rows = await res.json();
++    if (!Array.isArray(rows)) return null;
++    return rows.map((r) => ({
++      name: r.player_name,
++      alias: r.alias || '',
++      totalPrize: Number(r.total_prize) || 0,
++      mode: r.mode,
++      date: r.created_at
++    }));
++  } catch (e) {
++    return null;
++  }
++}
+-- 
+2.43.0
+

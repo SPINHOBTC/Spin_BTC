@@ -1,0 +1,49 @@
+From 14dfd313cd2af0b2db535ce9ef132f097d0157a2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 8 Jul 2026 16:30:27 +0000
+Subject: [PATCH 2/3] El Pirulas: revertir vida extra en Arcade (vuelve a 5) y
+ darle vida extra propia solo en Freezeout
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DgZGqnYyY2UR5fyNZx1Uoy
+---
+ js/rivals.js | 2 +-
+ js/state.js  | 8 ++++++--
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/js/rivals.js b/js/rivals.js
+index ae41c92..f42ea6d 100644
+--- a/js/rivals.js
++++ b/js/rivals.js
+@@ -92,7 +92,7 @@ const RIVALS = [
+     image: 'assets/rivals/el-pirulas.jpg',
+     introLine: 'Bienvenido a mi mesa, aquí hasta los ases sudan.',
+     defeatLine: 'Ninguna mesa me había visto caer... hasta esta noche. La corona de Espinho ya es tuya, campeón.',
+-    lives: 6,
++    lives: 5,
+     nearDefeatLines: ['Interesante... hacía tiempo que no sudaba.', 'No cantes victoria. La última mano aún es mía.', 'Has llegado lejos. Ahora demuestra que no fue suerte.'],
+     nearVictoryLines: ['Te queda una vida y demasiadas dudas.', 'Esto no es el final del torneo. Es el final de tu historia.'],
+     rivalSkill: 0.30,
+diff --git a/js/state.js b/js/state.js
+index 2bbdfc6..5419d55 100644
+--- a/js/state.js
++++ b/js/state.js
+@@ -64,9 +64,13 @@ function effectiveRivalSkill(state, rival) {
+   return Math.min(0.9, rival.rivalSkill * mul);
+ }
+ 
+-// Vidas de arranque del rival (una más en Freezeout).
++// Vidas de arranque del rival. En Freezeout todos los rivales suman una vida
++// extra (FREEZEOUT.extraRivalLives) y El Pirulas suma otra más como jefe final,
++// para que el modo torneo sea claramente más exigente que el Arcade.
+ function rivalLivesFor(state, rival) {
+-  return rival.lives + (isFreezeout(state) ? FREEZEOUT.extraRivalLives : 0);
++  if (!isFreezeout(state)) return rival.lives;
++  const bossBonus = rival.id === 'el-pirulas' ? 1 : 0;
++  return rival.lives + FREEZEOUT.extraRivalLives + bossBonus;
+ }
+ 
+ // Golpes que el rival resiste sin perder vida (habilidad de jefe / protección).
+-- 
+2.43.0
+
